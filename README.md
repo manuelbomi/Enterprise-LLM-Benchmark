@@ -1,7 +1,6 @@
 # Enterprise open-weight LLM engineering benchmark
 
-**Status: CPU baseline verified; GPU training, model comparisons and load tests pending.** This is an independent synthetic-data lab, not a DataNivra production feature or proof of customer deployment.
-
+**Status: CPU baseline verified; GPU training, model comparisons and load tests pending.** This is an independent synthetic-data lab that attempts to answer the quality comparison and productivity questions between a fine-tuned open weight model and a hosted frontier model
 ![Architecture](docs/images/architecture.png)
 
 ## Research question
