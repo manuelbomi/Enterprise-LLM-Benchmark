@@ -68,10 +68,10 @@ cost and latency justifies it.
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  Input: "Data dictionary 3 describes email"                             │
 │                                                                         │
-│  ① Rules      keyword lookup           → {"label": "PII"}   <1 ms     │
-│  ② Base LLM   Qwen 2.5-1.5B           → {"label": "PII"}   ~200 ms   │
-│  ③ Tuned LLM  Qwen 2.5-1.5B + QLoRA  → {"label": "PII"}   ~200 ms   │
-│  ④ Frontier   GPT-4o-mini / similar   → {"label": "PII"}   ~800 ms   │
+│  ① Rules      keyword lookup           → {"label": "PII"}   <1 ms       │
+│  ② Base LLM   Qwen 2.5-1.5B           → {"label": "PII"}   ~200 ms      │
+│  ③ Tuned LLM  Qwen 2.5-1.5B + QLoRA  → {"label": "PII"}   ~200 ms       │
+│  ④ Frontier   GPT-4o-mini / similar   → {"label": "PII"}   ~800 ms      │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
