@@ -1,0 +1,20 @@
+{
+  "name": "rules",
+  "mode": "rules",
+  "model": "",
+  "dataset_sha256": "391d55fadb94be78aac0bc7520519b26b148026ee1327a05967999b308f2be37",
+  "concurrency": 1,
+  "repeat": 1,
+  "requests": 120,
+  "elapsed_seconds": 0.00924615899999992,
+  "accuracy": 1.0,
+  "schema_validity": 1.0,
+  "errors": 0,
+  "p95_seconds": 1.2493999996365801e-05,
+  "requests_per_second": 12978.362150164305,
+  "goodput": 12978.362150164305,
+  "accepted": 120,
+  "slo_seconds": 5.0,
+  "estimated_cost": null,
+  "cost_per_accepted": null
+}
