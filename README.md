@@ -25,8 +25,9 @@ A self-contained benchmark that answers a practical engineering question:
 6. [GPU Fine-Tuning with QLoRA](#6-gpu-fine-tuning-with-qlora)
 7. [Serving and Multi-Model Comparison](#7-serving-and-multi-model-comparison)
 8. [Load Testing Protocol](#8-load-testing-protocol)
-9. [Making the Production Decision](#9-making-the-production-decision)
-10. [Limitations and Important Caveats](#10-limitations-and-important-caveats)
+9. [Which Approach Is Best?](#9-which-approach-is-best)
+10. [Making the Production Decision](#10-making-the-production-decision)
+11. [Limitations and Important Caveats](#11-limitations-and-important-caveats)
 
 ---
 
@@ -420,7 +421,65 @@ nvidia-smi \
 
 ---
 
-## 9. Making the Production Decision
+## 9. Which Approach Is Best?
+
+The honest answer is: **it depends on your data complexity**.
+
+### On simple / clean data (like this benchmark's synthetic dataset)
+
+**Rules win outright** — none of the three LLM approaches even get a chance to
+prove themselves.  That is the benchmark's deliberate first lesson: always
+measure the simplest solution before spending money on AI.
+
+### On real-world data (synonyms, ambiguous fields, multilingual descriptions)
+
+Here is how the three strategies typically compare:
+
+```
+Quality:   Frontier API  >  Fine-tuned LLM  ≥  Base LLM
+Cost:      Base LLM      <  Fine-tuned LLM  <  Frontier API
+Latency:   Base LLM     ≈  Fine-tuned LLM  <<  Frontier API
+Control:   Base / Tuned >>  Frontier API
+```
+
+### The fine-tuned LLM is usually the best production trade-off
+
+…*if* you have enough good labelled training data.  Here is why:
+
+- **Cheaper than Frontier** — you pay for GPU time, not per-token API fees at scale
+- **Faster than Frontier** — local serving has lower latency
+- **Better than Base LLM** — it has been specifically taught your label taxonomy and phrasing patterns
+- **Stays on your infrastructure** — no data leaves your environment (critical for PII / PHI compliance)
+
+### When Frontier API wins instead
+
+- You have no training data yet
+- Your task changes frequently (fine-tuning takes time to redo)
+- You need the highest possible accuracy and cost is not the constraint
+- You are prototyping and need results today
+
+### When Base LLM is the right starting point
+
+- Fine-tuning budget is not available yet
+- You just want to quickly test whether an LLM adds value at all
+- It is a stepping stone while you collect labelled training data
+
+### Summary decision rule
+
+```
+Start with Rules
+  → Rules fail on real data?
+      → Try Fine-tuned LLM
+          → Quality gate passes AND cheaper than Frontier?  → Ship it
+          → Quality gate fails?  → Use Frontier + collect more training data
+```
+
+The fine-tuned LLM is the **end goal** for most mature enterprise deployments —
+but you need to earn it with good labelled data and rigorous evaluation first.
+
+---
+
+## 10. Making the Production Decision
 
 Apply these gates **in order** after a full multi-model comparison:
 
@@ -455,7 +514,7 @@ and cost accounting for a real business case.
 
 ---
 
-## 10. Limitations and Important Caveats
+## 11. Limitations and Important Caveats
 
 **This benchmark is intentionally simple by design.**
 
