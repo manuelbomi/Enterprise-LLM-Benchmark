@@ -1,58 +1,507 @@
-# Enterprise open-weight LLM engineering benchmark
+# Enterprise LLM Benchmark
 
-This is a synthetic-data lab that attempts to answer the quality comparison and productivity questions between a fine-tuned open weight model and a hosted frontier model
+A self-contained benchmark that answers a practical engineering question:
 
-============================================================================================
-=======================================================================================
+> **Can a fine-tuned small open-weight LLM match the accuracy of a frontier API
+> model on a data-governance classification task — at a fraction of the cost?**
 
-![Architecture](docs/images/architecture.png)
+![Architecture overview](docs/images/architecture.png)
 
-## Research question
-Can an adapted small model meet the same task-quality and latency requirements as a hosted frontier model at lower cost per accepted output? Include a rules baseline: on this deliberately simple vocabulary it already achieves 100%, so there is no justification for an LLM on this fixture alone. Extend with independently reviewed ambiguous descriptions, unseen synonyms, policy conflicts and adversarial inputs before making a commercial decision.
+> **Status:** CPU rules baseline verified and checked in.
+> GPU training, model comparison and load tests require a CUDA GPU and are
+> documented but not yet executed in this environment.
+> This is a synthetic-data engineering lab — not a production system and not
+> a proof of customer deployment.
 
-## Quick start (Linux / WSL)
+---
+
+## Table of Contents
+
+1. [The Problem: Data Governance at Scale](#1-the-problem-data-governance-at-scale)
+2. [The Approach: Four Strategies to Compare](#2-the-approach-four-strategies-to-compare)
+3. [Repository Layout](#3-repository-layout)
+4. [Quickstart (CPU, no GPU required)](#4-quickstart-cpu-no-gpu-required)
+5. [Understanding the Output Metrics](#5-understanding-the-output-metrics)
+6. [GPU Fine-Tuning with QLoRA](#6-gpu-fine-tuning-with-qlora)
+7. [Serving and Multi-Model Comparison](#7-serving-and-multi-model-comparison)
+8. [Load Testing Protocol](#8-load-testing-protocol)
+9. [Making the Production Decision](#9-making-the-production-decision)
+10. [Limitations and Important Caveats](#10-limitations-and-important-caveats)
+
+---
+
+## 1. The Problem: Data Governance at Scale
+
+Modern data warehouses contain thousands of field descriptions like:
+
+```
+"Column storing email for user record 42"
+"Attribute diagnosis of entity 7"
+"Audit inventory 3 contains password"
+```
+
+Each field must be tagged with the correct governance label so that downstream
+systems can apply the right access controls, masking rules and audit policies:
+
+| Label | Meaning | Example field |
+|---|---|---|
+| `PII` | Personally Identifiable Information | email, name, address |
+| `CONFIDENTIAL` | Sensitive business data | salary, revenue, budget |
+| `PUBLIC` | No restrictions | product SKU, public URL |
+| `PHI` | Protected Health Information (HIPAA) | diagnosis, prescription |
+| `SECRET` | Credentials and secrets | password, API key, token |
+| `REVIEW` | Ambiguous — human review required | audit_log, legacy_field |
+
+Doing this manually at scale is expensive.
+A simple keyword-matching rule engine is fast and cheap — but it breaks on
+synonyms, multilingual descriptions and ambiguous phrasing.
+A fine-tuned LLM might handle those edge cases, but only if the trade-off in
+cost and latency justifies it.
+
+**This benchmark measures that trade-off empirically.**
+
+---
+
+## 2. The Approach: Four Strategies to Compare
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Input: "Data dictionary 3 describes email"                             │
+│                                                                         │
+│  ① Rules      keyword lookup           → {"label": "PII"}   <1 ms     │
+│  ② Base LLM   Qwen 2.5-1.5B           → {"label": "PII"}   ~200 ms   │
+│  ③ Tuned LLM  Qwen 2.5-1.5B + QLoRA  → {"label": "PII"}   ~200 ms   │
+│  ④ Frontier   GPT-4o-mini / similar   → {"label": "PII"}   ~800 ms   │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+Each strategy is evaluated on the **same test set** with the **same metrics**,
+so comparisons are apples-to-apples.
+
+**Why start with rules?**
+A rules baseline is fast, interpretable, free, and on this deliberately simple
+vocabulary it already achieves 100 % accuracy.
+Any LLM that costs more and performs worse than rules is not production-ready.
+Always benchmark rules first.
+
+---
+
+## 3. Repository Layout
+
+```
+enterprise-llm-benchmark/
+│
+├── bench.py               ← Core benchmark: data generation + evaluation runner
+├── train.py               ← QLoRA fine-tuning on a single GPU
+├── report.py              ← Results visualisation (bar charts)
+├── requirements-gpu.txt   ← Extra dependencies for GPU training only
+│
+├── tests/
+│   └── test_bench.py      ← Unit tests for scoring and pipeline smoke tests
+│
+├── docs/
+│   ├── EVALUATION.md      ← Full evaluation and release protocol
+│   ├── baseline/
+│   │   ├── summary.json   ← Recorded CPU rules baseline results
+│   │   └── requests.jsonl ← Per-request raw results for the rules run
+│   └── images/
+│       ├── architecture.png
+│       └── results.png    ← Regenerated by report.py
+│
+└── .github/workflows/
+    └── ci.yml             ← Runs tests + generate + rules run on every push
+```
+
+**Files created at runtime (git-ignored):**
+```
+data/            ← Generated JSONL datasets (train / validation / test)
+runs/            ← Per-run summary.json and requests.jsonl
+adapter/         ← Saved LoRA adapter weights after training
+```
+
+---
+
+## 4. Quickstart (CPU, no GPU required)
+
+The CPU path runs the rules baseline end-to-end in a few seconds.
+No API keys, no GPU, no model downloads required.
+
 ```bash
+# 1. Create and activate a virtual environment
 python3 -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+
+# 2. Run the unit tests (should all pass on any platform)
 python -m unittest discover -s tests
+
+# 3. Generate the synthetic dataset
+#    Creates data/train.jsonl (720 rows), data/validation.jsonl (60),
+#    data/test.jsonl (120)
 python bench.py generate
+
+# 4. Run the rules baseline against the test set
+#    Writes runs/rules/summary.json and runs/rules/requests.jsonl
 python bench.py run
+
+# 5. Generate the results chart
 pip install matplotlib
 python report.py runs/rules/summary.json
+#    Chart saved to docs/images/results.png
 ```
-The generated dataset contains 720 training, 60 validation and 120 test examples. Templates are split by wording family, but vocabulary is shared: this is a smoke dataset, not a robust generalization benchmark. Labels are fictional policy categories, not legal determinations. Never use the model as an authorization authority.
+
+**Expected output from step 4:**
+
+```json
+{
+  "name": "rules",
+  "mode": "rules",
+  "accuracy": 1.0,
+  "schema_validity": 1.0,
+  "errors": 0,
+  "p95_seconds": 0.000013,
+  "goodput": 12978.0,
+  "estimated_cost": null
+}
+```
+
+100 % accuracy, sub-millisecond latency, zero cost.
+On this vocabulary, **rules win** — that is the intended result.
 
 ![Recorded CPU baseline](docs/images/results.png)
 
-The figure contains actual CPU rules measurements from the packaging environment, not LLM results. Cost was not measured. Raw evidence is in `docs/baseline/`.
+> The chart above shows actual CPU rules measurements.
+> Cost is not plotted because it was not measured for the rules baseline.
 
-## GPU training (experimental)
-Install a CUDA-compatible PyTorch build for your driver from https://pytorch.org/get-started/locally/ then install `requirements-gpu.txt`. Run `nvidia-smi` and verify CUDA and BF16 support. Default Qwen2.5-1.5B-Instruct is selected for modest VRAM; check its license and resolve the immutable model commit from Hugging Face before running. Gemma or an existing adapter can be used if chat template, architecture and base revision match. The default targets q_proj/v_proj; compare ranks and target modules on validation only.
+---
+
+## 5. Understanding the Output Metrics
+
+Every `bench.py run` writes a `summary.json` with these fields:
+
+| Field | What it means | How to use it |
+|---|---|---|
+| `accuracy` | Fraction of test rows with the correct label | Primary quality gate |
+| `schema_validity` | Fraction of responses that parse as `{"label": ...}` | Operational reliability |
+| `errors` | Number of requests that raised an exception | Infrastructure health |
+| `p95_seconds` | 95th-percentile end-to-end latency | SLO compliance |
+| `goodput` | Accepted outputs per second (correct AND within SLO) | Real throughput |
+| `accepted` | Count of rows that were correct AND within SLO | Numerator for goodput |
+| `estimated_cost` | Total estimated USD for this run | Cost basis |
+| `cost_per_accepted` | USD per accepted output | The key cost comparison metric |
+| `dataset_sha256` | Hash of the test file | Verifies all runs used the same data |
+
+**Why goodput instead of throughput?**
+
+Raw throughput counts all responses, including wrong ones.
+Goodput counts only the responses that were *both correct and fast enough*.
+A model with 90 % accuracy and high throughput may have lower goodput than a
+99 %-accurate model at lower concurrency.
+Goodput ties quality and latency into a single production-relevant number.
+
+---
+
+## 6. GPU Fine-Tuning with QLoRA
+
+> This section requires a CUDA GPU (≥ 8 GB VRAM recommended).
+> The commands have not been executed in this environment.
+
+### 6a. What is QLoRA?
+
+Fine-tuning the entire 1.5-billion-parameter model in BF16 would require
+~12 GB VRAM.  QLoRA reduces this to ~6 GB by combining two techniques:
+
+1. **NF4 quantisation** — load the base model in 4-bit precision (NF4 format,
+   optimised for normally-distributed weight tensors).  The frozen weights
+   occupy ~1 GB instead of ~3 GB.
+
+2. **Low-Rank Adaptation (LoRA)** — instead of updating all 1.5B parameters,
+   add a small set of trainable rank-16 matrices (~8M parameters, ~0.5 % of
+   total) alongside the attention layers.  Only these adapters are trained;
+   the base weights stay frozen.
+
+After training, the adapter is saved as a ~50 MB directory.
+At serving time, the adapter is loaded on top of the unchanged base model.
+
+### 6b. Installation
+
 ```bash
+# Install a CUDA-compatible PyTorch build for YOUR driver version.
+# Find the right command at: https://pytorch.org/get-started/locally/
+# Example for CUDA 12.1:
+pip install torch --index-url https://download.pytorch.org/whl/cu121
+
+# Then install the training dependencies:
 pip install -r requirements-gpu.txt
-python train.py --revision YOUR_MODEL_COMMIT --steps 100
 ```
-NF4 double quantization, rank 16, alpha 32, assistant-only loss, batch 1, accumulation 8, BF16 and checkpointing. No guarantee of fitting 8 GB; reduce sequence length or use a larger GPU if needed. Save `pip freeze`, `nvidia-smi`, training logs, model revision and dataset hashes. Training has not been executed in this environment.
 
-## Serving and comparison
-Use a separate environment for vLLM (see https://docs.vllm.ai/). Start a base endpoint, then an adapter endpoint using the same base revision. Example commands, subject to installed vLLM version and available GPU memory:
+Verify your setup:
 ```bash
-vllm serve Qwen/Qwen2.5-1.5B-Instruct --revision YOUR_MODEL_COMMIT --host 127.0.0.1 --port 8000 --max-model-len 512 --gpu-memory-utilization 0.85
-# Stop base server before starting this on a single GPU:
-vllm serve Qwen/Qwen2.5-1.5B-Instruct --revision YOUR_MODEL_COMMIT --host 127.0.0.1 --port 8000 --max-model-len 512 --enable-lora --lora-modules tuned=./adapter --max-lora-rank 16 --gpu-memory-utilization 0.85
+nvidia-smi                          # check GPU and driver
+python -c "import torch; print(torch.cuda.is_available())"  # should print True
+python -c "import torch; print(torch.cuda.get_device_properties(0).name)"
 ```
-If BF16 serving does not fit, use a compatible quantized checkpoint and document precision differences. Existing PEFT adapters can be served the same way after checking compatibility. These commands are untested here. For each endpoint warm up separately (discard warm-up results), then run:
+
+### 6c. Pin the model revision
+
+Always use an immutable commit SHA, not a mutable branch name like `main`.
+The SHA ensures your training and serving runs use the exact same weights,
+even if the model maintainer pushes updates later.
+
 ```bash
-python bench.py run --mode api --model Qwen/Qwen2.5-1.5B-Instruct --name base --out runs/base --concurrency 1 --gpu-hour 1.20
-python bench.py run --mode api --model tuned --name tuned --out runs/tuned --concurrency 1 --gpu-hour 1.20
-# Explicitly opt in to paid remote calls; set OPENAI_API_KEY in your shell securely.
-python bench.py run --mode api --allow-remote --url https://api.openai.com/v1 --model YOUR_SUPPORTED_FRONTIER_MODEL --name frontier --out runs/frontier --input-price 3 --output-price 15
-python report.py runs/rules/summary.json runs/base/summary.json runs/tuned/summary.json runs/frontier/summary.json
+# Look up the commit SHA on the HuggingFace model page under "Files and versions"
+# Example (this SHA is illustrative — look up the current one):
+export MODEL_REVISION=abc1234def5678...
 ```
-Prices above are illustrative, not vendor quotes. Select a chat-completions model supporting temperature and max_tokens, or adapt the request parameters consistently and document changes. No retries are performed; failed calls count as incorrect. Missing usage makes API cost unavailable. GPU cost uses elapsed wall time and total hourly allocation; excludes idle time outside run, training, hosting overhead and labor. API cost excludes failed calls with unreported usage, caching discounts and ancillary charges.
 
-## Load protocol
-Run each model at concurrency 1, 2, 4, 8 and 16 with distinct output directories and `--repeat 20` or more. For a sustained test increase repeats until at least 30 minutes elapsed; repeat three times and retain all raw results. This is closed-loop load, not fixed arrival rate; repeated prompts may benefit caching. Report cache configuration, hardware, request lengths, error rate, p95, throughput and goodput. Sample GPU utilization with `nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 1` in a separate terminal. This client measures complete response latency, not TTFT or inter-token latency. Use vLLM streaming benchmarks for those metrics. No real enterprise traffic is included.
+### 6d. Run training
 
-See [evaluation protocol](docs/EVALUATION.md) for release criteria and interview guidance.
-"# Enterprise-LLM-Benchmark" 
+```bash
+python bench.py generate         # create data/ if not already done
+python train.py --revision $MODEL_REVISION --steps 100
+```
+
+What happens:
+- Loads Qwen/Qwen2.5-1.5B-Instruct in 4-bit NF4
+- Attaches LoRA adapters to q_proj and v_proj in every attention layer
+- Trains for 100 steps on data/train.jsonl (evaluates on data/validation.jsonl every 25 steps)
+- Saves adapter weights to `adapter/`
+
+**Monitor the validation loss** in the training log — if it starts rising while
+training loss keeps falling, the model is overfitting.
+Reduce `--steps` or add more diverse training data.
+
+**Reproducibility record** — before training, save:
+```bash
+pip freeze > adapter/pip_freeze.txt
+nvidia-smi > adapter/gpu_info.txt
+# training_log.json and base_revision.txt are saved automatically
+```
+
+---
+
+## 7. Serving and Multi-Model Comparison
+
+> Requires vLLM installed in a separate environment.
+> See https://docs.vllm.ai/ for installation.
+> These commands are illustrative and have not been tested in this environment.
+
+### 7a. Start the base model server
+
+```bash
+vllm serve Qwen/Qwen2.5-1.5B-Instruct \
+  --revision $MODEL_REVISION \
+  --host 127.0.0.1 --port 8000 \
+  --max-model-len 512 \
+  --gpu-memory-utilization 0.85
+```
+
+Warm up the server (discard the first few responses — they include JIT
+compilation overhead that distorts latency measurements):
+```bash
+# Send a few warmup requests before the benchmark run
+python bench.py run --mode api --model Qwen/Qwen2.5-1.5B-Instruct \
+  --name warmup --out runs/warmup --repeat 1
+```
+
+### 7b. Benchmark the base model
+
+```bash
+python bench.py run \
+  --mode api \
+  --model Qwen/Qwen2.5-1.5B-Instruct \
+  --name base \
+  --out runs/base \
+  --concurrency 1 \
+  --gpu-hour 1.20        # your actual GPU hourly cost in USD
+```
+
+### 7c. Stop the base server and start the tuned (adapter) server
+
+```bash
+# On a single GPU you must stop the base server first.
+# Kill it with Ctrl+C or SIGTERM, then:
+
+vllm serve Qwen/Qwen2.5-1.5B-Instruct \
+  --revision $MODEL_REVISION \
+  --host 127.0.0.1 --port 8000 \
+  --max-model-len 512 \
+  --enable-lora \
+  --lora-modules tuned=./adapter \
+  --max-lora-rank 16 \
+  --gpu-memory-utilization 0.85
+```
+
+Benchmark the tuned model:
+```bash
+python bench.py run \
+  --mode api \
+  --model tuned \
+  --name tuned \
+  --out runs/tuned \
+  --concurrency 1 \
+  --gpu-hour 1.20
+```
+
+### 7d. Benchmark a frontier model (optional, charges apply)
+
+```bash
+# Set your API key securely — never hard-code it.
+export OPENAI_API_KEY=sk-...
+
+python bench.py run \
+  --mode api \
+  --allow-remote \
+  --url https://api.openai.com/v1 \
+  --model gpt-4o-mini \
+  --name frontier \
+  --out runs/frontier \
+  --input-price 0.15 \       # USD per million input tokens (check current pricing)
+  --output-price 0.60        # USD per million output tokens (check current pricing)
+```
+
+> **Prices are illustrative** — verify current pricing with your provider.
+> The benchmark makes no retries; failed calls count as incorrect.
+
+### 7e. Generate the comparison chart
+
+```bash
+python report.py \
+  runs/rules/summary.json \
+  runs/base/summary.json \
+  runs/tuned/summary.json \
+  runs/frontier/summary.json
+```
+
+This produces `docs/images/results.png` with four panels:
+accuracy, p95 latency, goodput, and cost per accepted output.
+
+---
+
+## 8. Load Testing Protocol
+
+A single-threaded run measures quality and baseline latency.
+Use this protocol to understand how each model scales under concurrent load.
+
+```bash
+# Run each concurrency level for each model, with enough repeats
+# to accumulate at least 30 minutes of elapsed wall time.
+for CONCURRENCY in 1 2 4 8 16; do
+  python bench.py run \
+    --mode api \
+    --model tuned \
+    --name "tuned-c${CONCURRENCY}" \
+    --out "runs/tuned-c${CONCURRENCY}" \
+    --concurrency $CONCURRENCY \
+    --repeat 20 \
+    --gpu-hour 1.20
+done
+```
+
+While the benchmark runs, capture GPU utilisation in a separate terminal:
+```bash
+nvidia-smi \
+  --query-gpu=timestamp,utilization.gpu,memory.used \
+  --format=csv -l 1 \
+  > gpu_util_tuned.csv
+```
+
+**What to report:**
+- Hardware: GPU model, VRAM, driver version
+- Cache configuration (did vLLM KV-cache affect repeated identical prompts?)
+- Error rate at each concurrency level
+- P95 latency at each concurrency level
+- Goodput at each concurrency level
+- GPU utilisation at peak concurrency
+
+**What this client does NOT measure:**
+- Time to first token (TTFT) — use vLLM streaming benchmarks for this
+- Inter-token latency — also use vLLM streaming benchmarks
+- Fixed arrival-rate load — this is closed-loop; real traffic arrives independently
+
+---
+
+## 9. Making the Production Decision
+
+Apply these gates **in order** after a full multi-model comparison:
+
+| Gate | Minimum threshold | Why |
+|---|---|---|
+| Accuracy | ≥ 95 % | Below this, PII/PHI data may be exposed incorrectly |
+| Schema validity | ≥ 99 % | Downstream policy engines require parseable JSON |
+| P95 latency | ≤ 5 s | Interactive data catalogue SLO |
+| Zero critical false negatives | PHI/PII → PUBLIC must be zero | Compliance requirement |
+| Quality vs frontier | ≤ 2 pp below | Don't regress more than 2 percentage points |
+
+**Decision tree:**
+
+```
+Rules achieve quality gate?
+  YES → Deploy rules (cheapest, most reliable)
+  NO  →
+    Tuned model achieves quality gate AND cheaper than frontier?
+      YES → Deploy tuned model
+      NO  →
+        Tuned model fails quality gate?
+          → Retain frontier OR add human review
+            AND continue improving the adapter
+```
+
+> **If rules win, recommend rules.** A benchmark that only gets reported when
+> the LLM wins leads to bad engineering decisions.
+
+See [docs/EVALUATION.md](docs/EVALUATION.md) for the complete evaluation
+protocol including statistical significance testing, confusion matrix analysis,
+and cost accounting for a real business case.
+
+---
+
+## 10. Limitations and Important Caveats
+
+**This benchmark is intentionally simple by design.**
+
+| Limitation | Why it matters |
+|---|---|
+| Synthetic vocabulary, no synonyms | Rules achieve 100 % — real tasks won't |
+| Template families overlap vocabulary | Splits share keywords; real leakage prevention is harder |
+| 120-row test set | Too small for reliable confidence intervals |
+| No adversarial inputs | Injection attacks are not tested |
+| Labels are fictional policy categories | Not legal determinations; never use the model as an authorisation authority |
+| No real enterprise traffic | Synthetic load does not reflect actual query distributions |
+| GPU training not executed | `train.py` is validated in design but not in execution |
+| No identity or access control | A production deployment requires auth infrastructure |
+| Cost estimates are approximate | Excludes idle time, retries, training amortisation, and operations |
+
+**Before making a commercial decision:**
+- Extend the dataset with independently reviewed, ambiguous, multilingual and
+  adversarial examples (see [docs/EVALUATION.md](docs/EVALUATION.md)).
+- Obtain legal and compliance sign-off on the label taxonomy.
+- Run a full load test at expected production traffic levels.
+- Implement monitoring, rollback and audit logging.
+
+---
+
+## CI / CD
+
+The GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every push:
+
+```yaml
+- python -m unittest discover -s tests  # unit tests
+- python bench.py generate              # dataset generation
+- python bench.py run                   # rules baseline
+```
+
+This verifies that the scoring logic, data pipeline and rules baseline all
+work correctly on a fresh Ubuntu environment with Python 3.11.
+
+---
+
+## Contributing
+
+The dataset vocabulary and templates are intentionally minimal.  To extend
+this benchmark:
+
+1. Add new label categories to `LABELS` in `bench.py`
+2. Add wording families to the `templates` dict in `generate()`
+3. Keep wording families strictly separated across train / validation / test
+4. Regenerate the dataset and re-run the rules baseline to update the hash
+5. Update the gates in `docs/EVALUATION.md` to match the new taxonomy
